@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod logging;
+pub mod vt_parser;
 
 use std::time::SystemTime;
 
