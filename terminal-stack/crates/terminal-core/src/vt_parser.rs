@@ -1,3 +1,4 @@
+use crate::screen_buffer::{ScreenBuffer, TextAttributes};
 use vte::{Params, Parser, Perform};
 
 pub struct VtEngine {
@@ -20,144 +21,32 @@ impl VtEngine {
     }
 
     pub fn cursor_position(&self) -> (usize, usize) {
-        (self.state.cursor_row, self.state.cursor_col)
+        self.state.buffer.cursor_position()
+    }
+
+    pub fn is_using_alternate_screen(&self) -> bool {
+        self.state.buffer.is_using_alternate()
+    }
+
+    pub fn current_attributes(&self) -> TextAttributes {
+        self.state.buffer.current_attributes()
     }
 
     pub fn debug_render(&self) -> String {
-        self.state.debug_render()
+        self.state.buffer.render_plain_text()
     }
 }
 
 #[derive(Debug, Clone)]
 struct TerminalState {
-    cols: usize,
-    rows: usize,
-    cursor_row: usize,
-    cursor_col: usize,
-    grid: Vec<Vec<char>>,
+    buffer: ScreenBuffer,
 }
 
 impl TerminalState {
     fn new(cols: usize, rows: usize) -> Self {
-        let safe_cols = cols.max(1);
-        let safe_rows = rows.max(1);
         Self {
-            cols: safe_cols,
-            rows: safe_rows,
-            cursor_row: 0,
-            cursor_col: 0,
-            grid: vec![vec![' '; safe_cols]; safe_rows],
+            buffer: ScreenBuffer::new(cols, rows),
         }
-    }
-
-    fn put_char(&mut self, ch: char) {
-        if self.cursor_row < self.rows && self.cursor_col < self.cols {
-            self.grid[self.cursor_row][self.cursor_col] = ch;
-        }
-
-        self.cursor_col += 1;
-        if self.cursor_col >= self.cols {
-            self.cursor_col = 0;
-            self.line_feed();
-        }
-    }
-
-    fn carriage_return(&mut self) {
-        self.cursor_col = 0;
-    }
-
-    fn line_feed(&mut self) {
-        if self.cursor_row + 1 >= self.rows {
-            self.scroll_up();
-        } else {
-            self.cursor_row += 1;
-        }
-    }
-
-    fn backspace(&mut self) {
-        if self.cursor_col > 0 {
-            self.cursor_col -= 1;
-        }
-    }
-
-    fn horizontal_tab(&mut self) {
-        let next_tab_stop = ((self.cursor_col / 8) + 1) * 8;
-        self.cursor_col = next_tab_stop.min(self.cols.saturating_sub(1));
-    }
-
-    fn scroll_up(&mut self) {
-        if !self.grid.is_empty() {
-            self.grid.remove(0);
-            self.grid.push(vec![' '; self.cols]);
-        }
-    }
-
-    fn move_up(&mut self, n: usize) {
-        self.cursor_row = self.cursor_row.saturating_sub(n.max(1));
-    }
-
-    fn move_down(&mut self, n: usize) {
-        let max_row = self.rows.saturating_sub(1);
-        self.cursor_row = (self.cursor_row + n.max(1)).min(max_row);
-    }
-
-    fn move_right(&mut self, n: usize) {
-        let max_col = self.cols.saturating_sub(1);
-        self.cursor_col = (self.cursor_col + n.max(1)).min(max_col);
-    }
-
-    fn move_left(&mut self, n: usize) {
-        self.cursor_col = self.cursor_col.saturating_sub(n.max(1));
-    }
-
-    fn move_to(&mut self, row_1based: usize, col_1based: usize) {
-        let max_row = self.rows.saturating_sub(1);
-        let max_col = self.cols.saturating_sub(1);
-        self.cursor_row = row_1based.saturating_sub(1).min(max_row);
-        self.cursor_col = col_1based.saturating_sub(1).min(max_col);
-    }
-
-    fn clear_screen(&mut self) {
-        for row in &mut self.grid {
-            for cell in row.iter_mut() {
-                *cell = ' ';
-            }
-        }
-        self.move_to(1, 1);
-    }
-
-    fn clear_line(&mut self, mode: usize) {
-        if self.cursor_row >= self.rows {
-            return;
-        }
-
-        match mode {
-            1 => {
-                for col in 0..=self.cursor_col.min(self.cols.saturating_sub(1)) {
-                    self.grid[self.cursor_row][col] = ' ';
-                }
-            }
-            2 => {
-                for col in 0..self.cols {
-                    self.grid[self.cursor_row][col] = ' ';
-                }
-            }
-            _ => {
-                for col in self.cursor_col..self.cols {
-                    self.grid[self.cursor_row][col] = ' ';
-                }
-            }
-        }
-    }
-
-    fn debug_render(&self) -> String {
-        let mut out = String::new();
-        for row in &self.grid {
-            let line: String = row.iter().collect();
-            out.push_str(line.trim_end());
-            out.push('\n');
-        }
-        out
     }
 }
 
@@ -171,17 +60,24 @@ fn param_or_default(params: &Params, index: usize, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+fn collect_params(params: &Params) -> Vec<usize> {
+    params
+        .iter()
+        .map(|p| p.first().copied().map(usize::from).unwrap_or(0))
+        .collect()
+}
+
 impl Perform for TerminalState {
     fn print(&mut self, c: char) {
-        self.put_char(c);
+        self.buffer.put_char(c);
     }
 
     fn execute(&mut self, byte: u8) {
         match byte {
-            b'\n' => self.line_feed(),
-            b'\r' => self.carriage_return(),
-            0x08 => self.backspace(),
-            b'\t' => self.horizontal_tab(),
+            b'\n' => self.buffer.line_feed(),
+            b'\r' => self.buffer.carriage_return(),
+            0x08 => self.buffer.backspace(),
+            b'\t' => self.buffer.horizontal_tab(),
             _ => {}
         }
     }
@@ -189,29 +85,46 @@ impl Perform for TerminalState {
     fn csi_dispatch(
         &mut self,
         params: &Params,
-        _intermediates: &[u8],
+        intermediates: &[u8],
         _ignore: bool,
         action: char,
     ) {
         match action {
-            'A' => self.move_up(param_or_default(params, 0, 1)),
-            'B' => self.move_down(param_or_default(params, 0, 1)),
-            'C' => self.move_right(param_or_default(params, 0, 1)),
-            'D' => self.move_left(param_or_default(params, 0, 1)),
+            'A' => self.buffer.move_up(param_or_default(params, 0, 1)),
+            'B' => self.buffer.move_down(param_or_default(params, 0, 1)),
+            'C' => self.buffer.move_right(param_or_default(params, 0, 1)),
+            'D' => self.buffer.move_left(param_or_default(params, 0, 1)),
             'H' | 'f' => {
                 let row = param_or_default(params, 0, 1);
                 let col = param_or_default(params, 1, 1);
-                self.move_to(row, col);
+                self.buffer.move_to(row, col);
             }
             'J' => {
                 let mode = param_or_default(params, 0, 0);
                 if mode == 2 {
-                    self.clear_screen();
+                    self.buffer.clear_screen();
                 }
             }
-            'K' => self.clear_line(param_or_default(params, 0, 0)),
-            'm' => {
-                // SGR style handling is deferred to later milestones.
+            'K' => self.buffer.clear_line(param_or_default(params, 0, 0)),
+            'm' => self.buffer.apply_sgr(&collect_params(params)),
+            'r' => {
+                let top = param_or_default(params, 0, 1);
+                let bottom = param_or_default(params, 1, usize::MAX);
+                if bottom == usize::MAX {
+                    self.buffer.reset_scroll_region();
+                } else {
+                    self.buffer.set_scroll_region(top, bottom);
+                }
+            }
+            'h' | 'l' if intermediates == [b'?'] => {
+                let mode = param_or_default(params, 0, 0);
+                if mode == 1049 {
+                    if action == 'h' {
+                        self.buffer.enter_alternate_screen();
+                    } else {
+                        self.buffer.exit_alternate_screen();
+                    }
+                }
             }
             _ => {}
         }
@@ -238,6 +151,7 @@ impl Perform for TerminalState {
 #[cfg(test)]
 mod tests {
     use super::VtEngine;
+    use crate::screen_buffer::{Color, TextAttributes};
 
     #[test]
     fn parses_plain_text_and_newlines() {
@@ -266,5 +180,46 @@ mod tests {
 
         let render = engine.debug_render();
         assert!(render.lines().next().unwrap_or("").starts_with("done"));
+    }
+
+    #[test]
+    fn switches_alternate_screen() {
+        let mut engine = VtEngine::new(10, 3);
+        engine.feed_bytes(b"main\x1b[?1049hALT\x1b[?1049l");
+
+        let render = engine.debug_render();
+        assert!(render.contains("main"));
+        assert!(!render.contains("ALT"));
+        assert!(!engine.is_using_alternate_screen());
+    }
+
+    #[test]
+    fn applies_text_attributes() {
+        let mut engine = VtEngine::new(10, 2);
+        engine.feed_bytes(b"\x1b[1;31mX");
+
+        let attrs = engine.current_attributes();
+        assert_eq!(
+            attrs,
+            TextAttributes {
+                bold: true,
+                underline: false,
+                inverse: false,
+                fg: Color::Indexed(1),
+                bg: Color::Default,
+            }
+        );
+    }
+
+    #[test]
+    fn honors_scroll_region() {
+        let mut engine = VtEngine::new(6, 4);
+        engine.feed_bytes(b"top\r\nmid\r\nlow\r\n");
+        engine.feed_bytes(b"\x1b[2;3r\x1b[3;1H");
+        engine.feed_bytes(b"AAAAAA\r\nBBBBBB\r\n");
+
+        let render = engine.debug_render();
+        let lines: Vec<&str> = render.lines().collect();
+        assert_eq!(lines[0], "top");
     }
 }

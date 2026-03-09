@@ -31,9 +31,10 @@ fn run_vt_demo() {
 
     let sample = [
         "\x1b[2J",
-        "Milestone 2: VT Parser Prototype\r\n",
+        "Milestone 3: Screen Buffer Engine\r\n",
         "normal line\r\n",
-        "\x1b[32mgreen text\x1b[0m (SGR parsed, style ignored for now)\r\n",
+        "\x1b[32mgreen text\x1b[0m (style tracked in cells)\r\n",
+        "\x1b[?1049hALT-SCREEN\r\n\x1b[?1049l",
         "\x1b[6;5Hcursor moved here",
     ]
     .join("");
