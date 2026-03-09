@@ -1,0 +1,1 @@
+/home/andres/MyXterm/terminal-stack/target/debug/libterminal_ffi.so: /home/andres/MyXterm/terminal-stack/crates/terminal-core/src/error.rs /home/andres/MyXterm/terminal-stack/crates/terminal-core/src/lib.rs /home/andres/MyXterm/terminal-stack/crates/terminal-core/src/logging.rs /home/andres/MyXterm/terminal-stack/crates/terminal-ffi/src/lib.rs

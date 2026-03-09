@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "crates/terminal-core",
+    "crates/terminal-transport",
+    "crates/terminal-ffi",
+    "crates/terminald",
+]
+default-members = ["crates/terminald"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+authors = ["terminal-stack"]
