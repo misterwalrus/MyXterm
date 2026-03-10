@@ -180,11 +180,13 @@ fn render_live_event(runtime: &TerminalRuntime, event: TerminalEvent) {
         sequence,
         cursor_row,
         cursor_col,
+        changed_rows,
     } = event;
 
     // Clear terminal and redraw full screen snapshot for this milestone.
     print!("\x1b[2J\x1b[H");
     println!("--- live redraw #{sequence} ---");
+    println!("changed rows: {:?}", changed_rows);
     print!("{}", runtime.screen_text());
     println!("cursor: row={}, col={}", cursor_row + 1, cursor_col + 1);
 }

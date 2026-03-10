@@ -1,17 +1,19 @@
 use crate::vt_parser::VtEngine;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
     Redraw {
         sequence: u64,
         cursor_row: usize,
         cursor_col: usize,
+        changed_rows: Vec<usize>,
     },
 }
 
 pub struct TerminalRuntime {
     engine: VtEngine,
     sequence: u64,
+    last_lines: Vec<String>,
 }
 
 impl TerminalRuntime {
@@ -19,6 +21,7 @@ impl TerminalRuntime {
         Self {
             engine: VtEngine::new(cols, rows),
             sequence: 0,
+            last_lines: Vec::new(),
         }
     }
 
@@ -30,11 +33,15 @@ impl TerminalRuntime {
         self.engine.feed_bytes(bytes);
         self.sequence += 1;
         let (cursor_row, cursor_col) = self.engine.cursor_position();
+        let lines = self.screen_lines();
+        let changed_rows = diff_rows(&self.last_lines, &lines);
+        self.last_lines = lines;
 
         Some(TerminalEvent::Redraw {
             sequence: self.sequence,
             cursor_row,
             cursor_col,
+            changed_rows,
         })
     }
 
@@ -42,9 +49,30 @@ impl TerminalRuntime {
         self.engine.debug_render()
     }
 
+    pub fn screen_lines(&self) -> Vec<String> {
+        self.engine
+            .debug_render()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
     pub fn cursor_position(&self) -> (usize, usize) {
         self.engine.cursor_position()
     }
+}
+
+fn diff_rows(previous: &[String], current: &[String]) -> Vec<usize> {
+    let max_rows = previous.len().max(current.len());
+    let mut changed = Vec::new();
+    for i in 0..max_rows {
+        let before = previous.get(i);
+        let after = current.get(i);
+        if before != after {
+            changed.push(i);
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -63,7 +91,8 @@ mod tests {
             Some(TerminalEvent::Redraw {
                 sequence: 1,
                 cursor_row: 0,
-                cursor_col: 5
+                cursor_col: 5,
+                changed_rows: vec![0, 1, 2, 3],
             })
         );
 
@@ -72,7 +101,8 @@ mod tests {
             Some(TerminalEvent::Redraw {
                 sequence: 2,
                 cursor_row: 0,
-                cursor_col: 11
+                cursor_col: 11,
+                changed_rows: vec![0],
             })
         );
 
@@ -83,5 +113,18 @@ mod tests {
     fn ignores_empty_chunks() {
         let mut runtime = TerminalRuntime::new(20, 4);
         assert_eq!(runtime.ingest_output(&[]), None);
+    }
+
+    #[test]
+    fn tracks_changed_rows_for_newline_output() {
+        let mut runtime = TerminalRuntime::new(20, 4);
+        let _ = runtime.ingest_output(b"line1\n");
+        let event = runtime.ingest_output(b"line2\n");
+        match event {
+            Some(TerminalEvent::Redraw { changed_rows, .. }) => {
+                assert!(changed_rows.contains(&1));
+            }
+            None => panic!("expected redraw event"),
+        }
     }
 }
