@@ -70,6 +70,14 @@ impl HeadlessTerminalEngine {
         self.runtime.cursor_position()
     }
 
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        self.runtime.resize(cols, rows);
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.runtime.dimensions()
+    }
+
     pub async fn close(&mut self) -> Result<()> {
         match self.session.take() {
             Some(session) => session.close().await,

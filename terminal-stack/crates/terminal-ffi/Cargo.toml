@@ -9,4 +9,4 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 terminal-core = { path = "../terminal-core" }
 terminal-transport = { path = "../terminal-transport" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

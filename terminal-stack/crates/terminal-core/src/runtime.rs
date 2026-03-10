@@ -12,14 +12,20 @@ pub enum TerminalEvent {
 
 pub struct TerminalRuntime {
     engine: VtEngine,
+    cols: usize,
+    rows: usize,
     sequence: u64,
     last_lines: Vec<String>,
 }
 
 impl TerminalRuntime {
     pub fn new(cols: usize, rows: usize) -> Self {
+        let safe_cols = cols.max(1);
+        let safe_rows = rows.max(1);
         Self {
-            engine: VtEngine::new(cols, rows),
+            engine: VtEngine::new(safe_cols, safe_rows),
+            cols: safe_cols,
+            rows: safe_rows,
             sequence: 0,
             last_lines: Vec::new(),
         }
@@ -59,6 +65,19 @@ impl TerminalRuntime {
 
     pub fn cursor_position(&self) -> (usize, usize) {
         self.engine.cursor_position()
+    }
+
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        let safe_cols = cols.max(1);
+        let safe_rows = rows.max(1);
+        self.cols = safe_cols;
+        self.rows = safe_rows;
+        self.engine = VtEngine::new(safe_cols, safe_rows);
+        self.last_lines.clear();
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        (self.cols, self.rows)
     }
 }
 
