@@ -6,4 +6,5 @@ edition = "2021"
 [dependencies]
 terminal-core = { path = "../terminal-core" }
 terminal-transport = { path = "../terminal-transport" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "io-util", "io-std"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "io-util", "io-std", "sync"] }
+crossterm = "0.28"

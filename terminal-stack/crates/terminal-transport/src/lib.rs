@@ -11,6 +11,7 @@ pub struct SshConfig {
     pub remote_command: Option<String>,
     pub disable_pubkey_auth: bool,
     pub identity_file: Option<String>,
+    pub batch_mode: bool,
 }
 
 impl SshConfig {
@@ -28,6 +29,7 @@ impl SshConfig {
             remote_command: None,
             disable_pubkey_auth: false,
             identity_file: None,
+            batch_mode: false,
         })
     }
 }
@@ -66,6 +68,12 @@ impl SshPtySession {
             )))
         }
     }
+
+    pub async fn terminate(mut self) -> Result<()> {
+        self.child.kill().await?;
+        let _ = self.child.wait().await?;
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -100,6 +108,9 @@ impl TransportManager {
                 .arg(identity_file)
                 .arg("-o")
                 .arg("IdentitiesOnly=yes");
+        }
+        if config.batch_mode {
+            cmd.arg("-o").arg("BatchMode=yes");
         }
 
         cmd.arg(&config.target);
@@ -146,6 +157,9 @@ impl TransportManager {
                 .arg(identity_file)
                 .arg("-o")
                 .arg("IdentitiesOnly=yes");
+        }
+        if config.batch_mode {
+            cmd.arg("-o").arg("BatchMode=yes");
         }
 
         cmd.arg(&config.target);

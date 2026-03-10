@@ -1,12 +1,17 @@
 use std::env;
 use std::process;
+use std::thread;
 use std::time::Duration;
 
+use crossterm::event::{self, Event, KeyCode as CtKeyCode, KeyEvent as CtKeyEvent, KeyEventKind, KeyModifiers as CtKeyModifiers};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use terminal_core::input::{encode_key_event, KeyCode, KeyEvent, KeyModifiers};
 use terminal_core::runtime::{TerminalEvent, TerminalRuntime};
 use terminal_core::vt_parser::VtEngine;
 use terminal_core::{Result, TerminalCore, TerminalError};
 use terminal_transport::{SshConfig, TransportManager};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 #[tokio::main]
@@ -49,6 +54,14 @@ async fn run() -> Result<()> {
         run_ssh_live_demo(&transport, target, port, &ssh_opts).await?;
         return Ok(());
     }
+    if let Some(target) = value_after(&args, "--ssh-encoded") {
+        let port = value_after(&args, "--port")
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(22);
+        let ssh_opts = SshCliOptions::from_args(&args);
+        run_ssh_encoded_demo(&transport, target, port, &ssh_opts).await?;
+        return Ok(());
+    }
     if let Some(target) = value_after(&args, "--ssh-interactive") {
         let port = value_after(&args, "--port")
             .and_then(|p| p.parse::<u16>().ok())
@@ -64,6 +77,7 @@ async fn run() -> Result<()> {
     println!("  terminald --input-demo");
     println!("  terminald --ssh user@host [--port 22]");
     println!("  terminald --ssh-live user@host [--port 22]");
+    println!("  terminald --ssh-encoded user@host [--port 22]");
     println!("  terminald --ssh-interactive user@host [--port 22]");
     println!("  optional auth flags for ssh modes:");
     println!("    --password-auth");
@@ -133,13 +147,13 @@ async fn run_ssh_live_demo(
 ) -> Result<()> {
     let mut config = SshConfig::new(target.to_string(), port)?;
     apply_ssh_cli_options(&mut config, ssh_opts);
-    // Stream output in multiple chunks to exercise the runtime event loop.
     config.remote_command =
         Some("for i in 1 2 3 4 5; do printf 'tick %s\\r\\n' \"$i\"; sleep 1; done; uname -a; exit"
             .to_string());
 
     let mut session = transport.connect_ssh_pty(&config).await?;
-    let mut runtime = TerminalRuntime::new(120, 30);
+    let (cols, rows) = detect_terminal_size();
+    let mut runtime = TerminalRuntime::new(cols, rows);
 
     loop {
         let chunk = timeout(Duration::from_secs(15), session.read_stdout_chunk(8192)).await;
@@ -150,7 +164,7 @@ async fn run_ssh_live_demo(
                 }
 
                 if let Some(event) = runtime.ingest_output(&bytes) {
-                    render_live_event(&runtime, event);
+                    render_live_event(&runtime, event, true);
                 }
             }
             Ok(Err(err)) => return Err(err),
@@ -170,6 +184,73 @@ async fn run_ssh_live_demo(
     Ok(())
 }
 
+async fn run_ssh_encoded_demo(
+    transport: &TransportManager,
+    target: &str,
+    port: u16,
+    ssh_opts: &SshCliOptions,
+) -> Result<()> {
+    if ssh_opts.password_auth {
+        return Err(TerminalError::InvalidInput(
+            "--ssh-encoded requires non-interactive auth (agent or --identity-file), not --password-auth"
+                .to_string(),
+        ));
+    }
+
+    let mut config = SshConfig::new(target.to_string(), port)?;
+    apply_ssh_cli_options(&mut config, ssh_opts);
+    config.batch_mode = true;
+
+    let mut session = transport.connect_ssh_pty(&config).await?;
+    let (cols, rows) = detect_terminal_size();
+    let mut runtime = TerminalRuntime::new(cols, rows);
+    let raw_mode_guard = RawModeGuard::enable()?;
+    let mut local_stdout = tokio::io::stdout();
+
+    let (key_tx, mut key_rx) = mpsc::unbounded_channel::<LocalInputMessage>();
+    spawn_keyboard_thread(key_tx);
+
+    eprintln!("[INFO] encoded input ssh session started (press F10 to quit locally)");
+    let mut local_quit = false;
+
+    loop {
+        tokio::select! {
+            ssh_out = session.read_stdout_chunk(8192) => {
+                let bytes = ssh_out?;
+                if bytes.is_empty() {
+                    break;
+                }
+                let _ = runtime.ingest_output(&bytes);
+                local_stdout.write_all(&bytes).await?;
+                local_stdout.flush().await?;
+            }
+            local_msg = key_rx.recv() => {
+                match local_msg {
+                    Some(LocalInputMessage::Bytes(bytes)) => session.write_input(&bytes).await?,
+                    Some(LocalInputMessage::Quit) => {
+                        local_quit = true;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+
+    drop(raw_mode_guard);
+    let close_result = if local_quit {
+        session.terminate().await
+    } else {
+        session.close().await
+    };
+
+    if let Err(err) = close_result {
+        eprintln!("[WARN] session close reported: {err}");
+    }
+
+    Ok(())
+}
+
 async fn run_ssh_interactive_demo(
     transport: &TransportManager,
     target: &str,
@@ -181,7 +262,7 @@ async fn run_ssh_interactive_demo(
     transport.run_ssh_tty_passthrough(&config).await
 }
 
-fn render_live_event(runtime: &TerminalRuntime, event: TerminalEvent) {
+fn render_live_event(runtime: &TerminalRuntime, event: TerminalEvent, show_debug_rows: bool) {
     let TerminalEvent::Redraw {
         sequence,
         cursor_row,
@@ -189,12 +270,20 @@ fn render_live_event(runtime: &TerminalRuntime, event: TerminalEvent) {
         changed_rows,
     } = event;
 
-    // Clear terminal and redraw full screen snapshot for this milestone.
     print!("\x1b[2J\x1b[H");
     println!("--- live redraw #{sequence} ---");
-    println!("changed rows: {:?}", changed_rows);
+    if show_debug_rows {
+        println!("changed rows: {:?}", changed_rows);
+    }
     print!("{}", runtime.screen_text());
     println!("cursor: row={}, col={}", cursor_row + 1, cursor_col + 1);
+}
+
+fn detect_terminal_size() -> (usize, usize) {
+    match crossterm::terminal::size() {
+        Ok((cols, rows)) => (usize::from(cols.max(1)), usize::from(rows.max(1))),
+        Err(_) => (120, 30),
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,10 +329,7 @@ fn run_vt_demo() {
 
 fn run_input_demo() {
     let samples = [
-        (
-            "UP",
-            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
-        ),
+        ("UP", KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
         (
             "CTRL+C",
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CTRL),
@@ -285,4 +371,102 @@ fn format_bytes(bytes: &[u8]) -> String {
         .map(|b| format!("0x{b:02X}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+enum LocalInputMessage {
+    Bytes(Vec<u8>),
+    Quit,
+}
+
+fn spawn_keyboard_thread(tx: mpsc::UnboundedSender<LocalInputMessage>) {
+    thread::spawn(move || {
+        loop {
+            let event = match event::read() {
+                Ok(event) => event,
+                Err(_) => break,
+            };
+
+            if let Event::Key(key_event) = event {
+                if key_event.kind != KeyEventKind::Press {
+                    continue;
+                }
+
+                if is_local_quit_key(key_event) {
+                    let _ = tx.send(LocalInputMessage::Quit);
+                    break;
+                }
+
+                if let Some(encoded) = encode_crossterm_key(key_event) {
+                    if tx.send(LocalInputMessage::Bytes(encoded)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn is_local_quit_key(event: CtKeyEvent) -> bool {
+    matches!(event.code, CtKeyCode::F(10))
+        || (matches!(event.code, CtKeyCode::Char('q') | CtKeyCode::Char('Q'))
+            && event.modifiers.contains(CtKeyModifiers::CONTROL))
+}
+
+fn encode_crossterm_key(event: CtKeyEvent) -> Option<Vec<u8>> {
+    let code = map_key_code(event.code)?;
+    let modifiers = map_key_modifiers(event.modifiers);
+    let encoded = encode_key_event(KeyEvent::new(code, modifiers));
+    if encoded.is_empty() {
+        None
+    } else {
+        Some(encoded)
+    }
+}
+
+fn map_key_modifiers(mods: CtKeyModifiers) -> KeyModifiers {
+    KeyModifiers {
+        shift: mods.contains(CtKeyModifiers::SHIFT),
+        alt: mods.contains(CtKeyModifiers::ALT),
+        ctrl: mods.contains(CtKeyModifiers::CONTROL),
+    }
+}
+
+fn map_key_code(code: CtKeyCode) -> Option<KeyCode> {
+    match code {
+        CtKeyCode::Char(ch) => Some(KeyCode::Char(ch)),
+        CtKeyCode::Enter => Some(KeyCode::Enter),
+        CtKeyCode::Backspace => Some(KeyCode::Backspace),
+        CtKeyCode::Tab => Some(KeyCode::Tab),
+        CtKeyCode::Esc => Some(KeyCode::Esc),
+        CtKeyCode::Up => Some(KeyCode::Up),
+        CtKeyCode::Down => Some(KeyCode::Down),
+        CtKeyCode::Left => Some(KeyCode::Left),
+        CtKeyCode::Right => Some(KeyCode::Right),
+        CtKeyCode::Home => Some(KeyCode::Home),
+        CtKeyCode::End => Some(KeyCode::End),
+        CtKeyCode::PageUp => Some(KeyCode::PageUp),
+        CtKeyCode::PageDown => Some(KeyCode::PageDown),
+        CtKeyCode::Insert => Some(KeyCode::Insert),
+        CtKeyCode::Delete => Some(KeyCode::Delete),
+        CtKeyCode::F(n) => Some(KeyCode::F(n)),
+        _ => None,
+    }
+}
+
+struct RawModeGuard;
+
+impl RawModeGuard {
+    fn enable() -> Result<Self> {
+        enable_raw_mode()
+            .map_err(|err| TerminalError::Io(format!("failed to enable raw mode: {err}")))?;
+        Ok(Self)
+    }
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        if let Err(err) = disable_raw_mode() {
+            eprintln!("[WARN] failed to disable raw mode: {err}");
+        }
+    }
 }
