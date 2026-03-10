@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod logging;
+pub mod runtime;
 pub mod screen_buffer;
 pub mod vt_parser;
 

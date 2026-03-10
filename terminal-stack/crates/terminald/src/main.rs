@@ -2,6 +2,7 @@ use std::env;
 use std::process;
 use std::time::Duration;
 
+use terminal_core::runtime::{TerminalEvent, TerminalRuntime};
 use terminal_core::vt_parser::VtEngine;
 use terminal_core::{Result, TerminalCore, TerminalError};
 use terminal_transport::{SshConfig, TransportManager};
@@ -31,7 +32,24 @@ async fn run() -> Result<()> {
         let port = value_after(&args, "--port")
             .and_then(|p| p.parse::<u16>().ok())
             .unwrap_or(22);
-        run_ssh_demo(&transport, target, port).await?;
+        let ssh_opts = SshCliOptions::from_args(&args);
+        run_ssh_demo(&transport, target, port, &ssh_opts).await?;
+        return Ok(());
+    }
+    if let Some(target) = value_after(&args, "--ssh-live") {
+        let port = value_after(&args, "--port")
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(22);
+        let ssh_opts = SshCliOptions::from_args(&args);
+        run_ssh_live_demo(&transport, target, port, &ssh_opts).await?;
+        return Ok(());
+    }
+    if let Some(target) = value_after(&args, "--ssh-interactive") {
+        let port = value_after(&args, "--port")
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(22);
+        let ssh_opts = SshCliOptions::from_args(&args);
+        run_ssh_interactive_demo(&transport, target, port, &ssh_opts).await?;
         return Ok(());
     }
 
@@ -39,6 +57,11 @@ async fn run() -> Result<()> {
     println!("usage:");
     println!("  terminald --demo");
     println!("  terminald --ssh user@host [--port 22]");
+    println!("  terminald --ssh-live user@host [--port 22]");
+    println!("  terminald --ssh-interactive user@host [--port 22]");
+    println!("  optional auth flags for ssh modes:");
+    println!("    --password-auth");
+    println!("    --identity-file /path/to/private_key");
     Ok(())
 }
 
@@ -52,8 +75,14 @@ fn value_after<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
         .map(|window| window[1].as_str())
 }
 
-async fn run_ssh_demo(transport: &TransportManager, target: &str, port: u16) -> Result<()> {
+async fn run_ssh_demo(
+    transport: &TransportManager,
+    target: &str,
+    port: u16,
+    ssh_opts: &SshCliOptions,
+) -> Result<()> {
     let mut config = SshConfig::new(target.to_string(), port)?;
+    apply_ssh_cli_options(&mut config, ssh_opts);
     config.remote_command = Some("printf 'Milestone 4 SSH PTY connected\\r\\n'; uname -a; exit".to_string());
     let mut session = transport.connect_ssh_pty(&config).await?;
 
@@ -88,6 +117,96 @@ async fn run_ssh_demo(transport: &TransportManager, target: &str, port: u16) -> 
     println!("cursor: row={}, col={}", row + 1, col + 1);
 
     Ok(())
+}
+
+async fn run_ssh_live_demo(
+    transport: &TransportManager,
+    target: &str,
+    port: u16,
+    ssh_opts: &SshCliOptions,
+) -> Result<()> {
+    let mut config = SshConfig::new(target.to_string(), port)?;
+    apply_ssh_cli_options(&mut config, ssh_opts);
+    // Stream output in multiple chunks to exercise the runtime event loop.
+    config.remote_command =
+        Some("for i in 1 2 3 4 5; do printf 'tick %s\\r\\n' \"$i\"; sleep 1; done; uname -a; exit"
+            .to_string());
+
+    let mut session = transport.connect_ssh_pty(&config).await?;
+    let mut runtime = TerminalRuntime::new(120, 30);
+
+    loop {
+        let chunk = timeout(Duration::from_secs(15), session.read_stdout_chunk(8192)).await;
+        match chunk {
+            Ok(Ok(bytes)) => {
+                if bytes.is_empty() {
+                    break;
+                }
+
+                if let Some(event) = runtime.ingest_output(&bytes) {
+                    render_live_event(&runtime, event);
+                }
+            }
+            Ok(Err(err)) => return Err(err),
+            Err(_) => {
+                return Err(TerminalError::TransportError(
+                    "timed out waiting for SSH PTY output".to_string(),
+                ));
+            }
+        }
+    }
+
+    let close_result = session.close().await;
+    if let Err(err) = close_result {
+        eprintln!("[WARN] session close reported: {err}");
+    }
+
+    Ok(())
+}
+
+async fn run_ssh_interactive_demo(
+    transport: &TransportManager,
+    target: &str,
+    port: u16,
+    ssh_opts: &SshCliOptions,
+) -> Result<()> {
+    let mut config = SshConfig::new(target.to_string(), port)?;
+    apply_ssh_cli_options(&mut config, ssh_opts);
+    transport.run_ssh_tty_passthrough(&config).await
+}
+
+fn render_live_event(runtime: &TerminalRuntime, event: TerminalEvent) {
+    let TerminalEvent::Redraw {
+        sequence,
+        cursor_row,
+        cursor_col,
+    } = event;
+
+    // Clear terminal and redraw full screen snapshot for this milestone.
+    print!("\x1b[2J\x1b[H");
+    println!("--- live redraw #{sequence} ---");
+    print!("{}", runtime.screen_text());
+    println!("cursor: row={}, col={}", cursor_row + 1, cursor_col + 1);
+}
+
+#[derive(Debug, Clone, Default)]
+struct SshCliOptions {
+    password_auth: bool,
+    identity_file: Option<String>,
+}
+
+impl SshCliOptions {
+    fn from_args(args: &[String]) -> Self {
+        Self {
+            password_auth: has_flag(args, "--password-auth"),
+            identity_file: value_after(args, "--identity-file").map(ToOwned::to_owned),
+        }
+    }
+}
+
+fn apply_ssh_cli_options(config: &mut SshConfig, opts: &SshCliOptions) {
+    config.disable_pubkey_auth = opts.password_auth;
+    config.identity_file = opts.identity_file.clone();
 }
 
 fn run_vt_demo() {

@@ -9,6 +9,8 @@ pub struct SshConfig {
     pub target: String,
     pub port: u16,
     pub remote_command: Option<String>,
+    pub disable_pubkey_auth: bool,
+    pub identity_file: Option<String>,
 }
 
 impl SshConfig {
@@ -24,6 +26,8 @@ impl SshConfig {
             target,
             port,
             remote_command: None,
+            disable_pubkey_auth: false,
+            identity_file: None,
         })
     }
 }
@@ -84,8 +88,21 @@ impl TransportManager {
         let mut cmd = Command::new("ssh");
         cmd.arg("-tt")
             .arg("-p")
-            .arg(config.port.to_string())
-            .arg(&config.target);
+            .arg(config.port.to_string());
+
+        if config.disable_pubkey_auth {
+            cmd.arg("-o")
+                .arg("PubkeyAuthentication=no");
+        }
+
+        if let Some(identity_file) = &config.identity_file {
+            cmd.arg("-i")
+                .arg(identity_file)
+                .arg("-o")
+                .arg("IdentitiesOnly=yes");
+        }
+
+        cmd.arg(&config.target);
 
         if let Some(remote_command) = &config.remote_command {
             cmd.arg(remote_command);
@@ -112,5 +129,46 @@ impl TransportManager {
             stdin,
             stdout,
         })
+    }
+
+    pub async fn run_ssh_tty_passthrough(&self, config: &SshConfig) -> Result<()> {
+        let mut cmd = Command::new("ssh");
+        cmd.arg("-tt")
+            .arg("-p")
+            .arg(config.port.to_string());
+
+        if config.disable_pubkey_auth {
+            cmd.arg("-o").arg("PubkeyAuthentication=no");
+        }
+
+        if let Some(identity_file) = &config.identity_file {
+            cmd.arg("-i")
+                .arg(identity_file)
+                .arg("-o")
+                .arg("IdentitiesOnly=yes");
+        }
+
+        cmd.arg(&config.target);
+
+        if let Some(remote_command) = &config.remote_command {
+            cmd.arg(remote_command);
+        }
+
+        cmd.stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+
+        let status = cmd
+            .status()
+            .await
+            .map_err(|err| TerminalError::TransportError(format!("failed to launch ssh process: {err}")))?;
+
+        if status.success() {
+            Ok(())
+        } else {
+            Err(TerminalError::TransportError(format!(
+                "ssh process exited with status {status}"
+            )))
+        }
     }
 }
