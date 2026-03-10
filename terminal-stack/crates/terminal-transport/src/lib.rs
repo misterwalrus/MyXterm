@@ -1,5 +1,7 @@
 use std::process::Stdio;
 
+pub mod engine;
+
 use terminal_core::{logging, Result, TerminalCore, TerminalError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};

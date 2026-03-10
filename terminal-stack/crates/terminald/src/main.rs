@@ -9,6 +9,7 @@ use terminal_core::input::{encode_key_event, KeyCode, KeyEvent, KeyModifiers};
 use terminal_core::runtime::{TerminalEvent, TerminalRuntime};
 use terminal_core::vt_parser::VtEngine;
 use terminal_core::{Result, TerminalCore, TerminalError};
+use terminal_transport::engine::HeadlessTerminalEngine;
 use terminal_transport::{SshConfig, TransportManager};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
@@ -35,6 +36,14 @@ async fn run() -> Result<()> {
     }
     if has_flag(&args, "--input-demo") {
         run_input_demo();
+        return Ok(());
+    }
+    if let Some(target) = value_after(&args, "--engine-demo") {
+        let port = value_after(&args, "--port")
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(22);
+        let ssh_opts = SshCliOptions::from_args(&args);
+        run_engine_demo(target, port, &ssh_opts).await?;
         return Ok(());
     }
 
@@ -75,6 +84,7 @@ async fn run() -> Result<()> {
     println!("usage:");
     println!("  terminald --demo");
     println!("  terminald --input-demo");
+    println!("  terminald --engine-demo user@host [--port 22]");
     println!("  terminald --ssh user@host [--port 22]");
     println!("  terminald --ssh-live user@host [--port 22]");
     println!("  terminald --ssh-encoded user@host [--port 22]");
@@ -360,6 +370,40 @@ fn run_input_demo() {
         let bytes = encode_key_event(event);
         println!("{label:12} -> {}", format_bytes(&bytes));
     }
+}
+
+async fn run_engine_demo(target: &str, port: u16, ssh_opts: &SshCliOptions) -> Result<()> {
+    let mut config = SshConfig::new(target.to_string(), port)?;
+    apply_ssh_cli_options(&mut config, ssh_opts);
+    config.remote_command = Some(
+        "printf 'Milestone 7 headless engine\\r\\n'; uname -a; exit".to_string(),
+    );
+
+    let (cols, rows) = detect_terminal_size();
+    let mut engine = HeadlessTerminalEngine::new(cols, rows)?;
+    engine.open_ssh(&config).await?;
+
+    loop {
+        let next = timeout(Duration::from_secs(8), engine.poll_output(8192)).await;
+        match next {
+            Ok(Ok(Some(_event))) => {}
+            Ok(Ok(None)) => break,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => {
+                return Err(TerminalError::TransportError(
+                    "timed out waiting for engine output".to_string(),
+                ));
+            }
+        }
+    }
+
+    let (row, col) = engine.cursor_position();
+    println!("--- engine screen ---");
+    print!("{}", engine.get_screen());
+    println!("cursor: row={}, col={}", row + 1, col + 1);
+
+    engine.close().await?;
+    Ok(())
 }
 
 fn format_bytes(bytes: &[u8]) -> String {
