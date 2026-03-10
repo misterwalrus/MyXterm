@@ -235,6 +235,8 @@ name = "terminal-ffi"
 version = "0.1.0"
 dependencies = [
  "terminal-core",
+ "terminal-transport",
+ "tokio",
 ]
 
 [[package]]
