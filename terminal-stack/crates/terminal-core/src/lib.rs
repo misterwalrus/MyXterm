@@ -1,6 +1,7 @@
 //! Shared primitives for the terminal stack.
 
 pub mod error;
+pub mod input;
 pub mod logging;
 pub mod runtime;
 pub mod screen_buffer;

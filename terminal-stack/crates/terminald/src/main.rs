@@ -2,6 +2,7 @@ use std::env;
 use std::process;
 use std::time::Duration;
 
+use terminal_core::input::{encode_key_event, KeyCode, KeyEvent, KeyModifiers};
 use terminal_core::runtime::{TerminalEvent, TerminalRuntime};
 use terminal_core::vt_parser::VtEngine;
 use terminal_core::{Result, TerminalCore, TerminalError};
@@ -25,6 +26,10 @@ async fn run() -> Result<()> {
 
     if has_flag(&args, "--demo") {
         run_vt_demo();
+        return Ok(());
+    }
+    if has_flag(&args, "--input-demo") {
+        run_input_demo();
         return Ok(());
     }
 
@@ -56,6 +61,7 @@ async fn run() -> Result<()> {
     println!("terminal stack initialized");
     println!("usage:");
     println!("  terminald --demo");
+    println!("  terminald --input-demo");
     println!("  terminald --ssh user@host [--port 22]");
     println!("  terminald --ssh-live user@host [--port 22]");
     println!("  terminald --ssh-interactive user@host [--port 22]");
@@ -230,4 +236,53 @@ fn run_vt_demo() {
     println!("--- parsed screen ---");
     print!("{}", engine.debug_render());
     println!("cursor: row={}, col={}", row + 1, col + 1);
+}
+
+fn run_input_demo() {
+    let samples = [
+        (
+            "UP",
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        ),
+        (
+            "CTRL+C",
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CTRL),
+        ),
+        (
+            "ALT+X",
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+        ),
+        (
+            "PAGE DOWN",
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        ),
+        (
+            "CTRL+RIGHT",
+            KeyEvent::new(
+                KeyCode::Right,
+                KeyModifiers {
+                    shift: false,
+                    alt: false,
+                    ctrl: true,
+                },
+            ),
+        ),
+    ];
+
+    println!("--- milestone 6 input encoder demo ---");
+    for (label, event) in samples {
+        let bytes = encode_key_event(event);
+        println!("{label:12} -> {}", format_bytes(&bytes));
+    }
+}
+
+fn format_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "<empty>".to_string();
+    }
+    bytes
+        .iter()
+        .map(|b| format!("0x{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
