@@ -73,6 +73,15 @@ Packaging
 
 Rule: every milestone must produce something runnable.
 
+Current execution strategy (updated)
+- Milestone 8 is complete and validated.
+- Active delivery path is direct integration:
+  Python UI -> C ABI (direct FFI) -> terminal-core
+- Milestone 9 (`terminald` service) is on hold for now.
+- `terminald` work will be resumed after the first final product is delivered on the direct FFI path.
+- Deferred `terminald` implementation will be developed in a separate git branch:
+  feature/terminald
+
 ---
 
 ## Milestone 1 - Project Skeleton
@@ -265,7 +274,7 @@ Python calls library via ctypes.
 
 ---
 
-## Milestone 9 - terminald Service
+## Milestone 9 - terminald Service (Deferred)
 
 Goal
 Provide process-based integration.
@@ -284,27 +293,58 @@ Transport options
 - TCP localhost
 - Windows named pipes
 
+Execution status
+- On hold during direct FFI product delivery.
+- Resume after first final product milestone.
+- Implement in separate branch: feature/terminald
+
 ---
 
-## Milestone 10 - Rust Native GUI Prototype
+## Milestone 10 - Python/Qt UI Integration Prototype
 
 Goal
-Build a minimal GUI client.
+Build the first full UI scaffold using direct FFI integration.
 
-Framework options
-
-- egui
-- iced
-- dioxus
+Integration path
+- Python UI -> C ABI (direct FFI) -> terminal-core
 
 Features
-- terminal window
-- connection dialog
-- keyboard input
-- screen rendering
+- Left region: Remote browser
+- Remote browser refreshes only when user presses a refresh icon/button at the top of that region (no automatic refresh loop)
+- Right top region: Interactive terminal display
+- Before connection, terminal region shows a welcome page with a quick "How to"
+- Menu includes profile management for creating and storing server connection profiles
+- Right bottom region: File transfer area split into two side-by-side panes
+
+Deliverables
+- Python/Qt main window implementing the 3-region layout
+- Profile management UI (create, edit, delete, select profile)
+- Direct FFI session wiring for terminal connect/disconnect and interactive input/output
+- Manual-refresh remote browser region with explicit refresh control
+- Two-pane file transfer region scaffold ready for backend wiring
+
+Acceptance criteria
+- Layout is stable and usable on target desktop resolution:
+  - left: remote browser
+  - right-top: terminal
+  - right-bottom: split transfer panes
+- On app start (no active connection), terminal area shows welcome + quick how-to content
+- Terminal area switches from welcome page to live interactive terminal after successful connection
+- Remote browser does not auto-refresh; content refresh only occurs when user presses refresh control
+- User can create and save at least two server profiles and connect using selected profile
+- Disconnect returns terminal region to non-connected state without crashing UI
+- Basic interactive terminal validation succeeds through FFI (`ls`, `pwd`, `nano` or `htop` depending on host availability)
+
+Verification
+- Run the Python/Qt app and validate each acceptance criterion manually
+- Capture a short test checklist in repo notes for:
+  - profile CRUD
+  - connect/disconnect
+  - manual remote browser refresh behavior
+  - terminal interaction and resize behavior
 
 Purpose
-Validate the engine in a real graphical UI.
+Validate real application layout and workflows on top of the existing direct FFI backend.
 
 ---
 
